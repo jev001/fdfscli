@@ -2,18 +2,20 @@ package main
 
 import (
 	"fdfscli/cmd"
-	"fmt"
+	"fdfscli/log"
+	"os"
 )
 
-// Version information, will be replaced during build
-var version = "dev"
+var version = "dev" // 构建时通过ldflags注入
 
 func main() {
-	// Inject version information into root command
+	// 设置版本信息
 	cmd.RootCmd.Version = version
 	cmd.RootCmd.SetVersionTemplate("fdfscli {{.Version}}\n")
 
+	// 执行根命令
 	if err := cmd.RootCmd.Execute(); err != nil {
-		fmt.Printf("Command execution failed: %v\n", err)
+		log.Errorf("Command execution failed: %v", err)
+		os.Exit(1)
 	}
 }

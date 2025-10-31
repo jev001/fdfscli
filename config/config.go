@@ -3,43 +3,59 @@ package config
 import (
 	"errors"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
 
-var configInstance *Config
+// 配置常量
+const (
+	DefaultConnectTimeout = 30  // 默认连接超时（秒）
+	DefaultNetworkTimeout = 60  // 默认网络超时（秒）
+	MaxTimeout            = 300 // 最大超时限制（秒）
+)
 
-// Config represents the client configuration
+// Config 客户端配置
 type Config struct {
 	TrackerServer  string
 	ConnectTimeout int
 	NetworkTimeout int
 }
 
-// Load loads configuration from various sources
-func Load() error {
-	configInstance = &Config{
-		TrackerServer:  viper.GetString("tracker_server"),
-		ConnectTimeout: viper.GetInt("connect_timeout"),
-		NetworkTimeout: viper.GetInt("network_timeout"),
+// Load 从命令行和配置文件加载配置
+func Load(cmd *cobra.Command, trackerAddr, cfgFile string) (*Config, error) {
+	// 读取配置文件
+	if cfgFile != "" {
+		viper.SetConfigFile(cfgFile)
+		if err := viper.ReadInConfig(); err == nil {
+			trackerAddr = viper.GetString("tracker_server")
+		}
 	}
 
-	// Set default values
-	if configInstance.ConnectTimeout <= 0 {
-		configInstance.ConnectTimeout = 30 // 30 seconds
-	}
-	if configInstance.NetworkTimeout <= 0 {
-		configInstance.NetworkTimeout = 60 // 60 seconds
+	// 优先使用命令行参数
+	if t, _ := cmd.Flags().GetString("tracker"); t != "" {
+		trackerAddr = t
 	}
 
-	// Validate required fields
-	if configInstance.TrackerServer == "" {
-		return errors.New("tracker server address is required (use -t or config file)")
+	// 验证必要参数
+	if trackerAddr == "" {
+		return nil, errors.New("tracker server address is required (use -t or config file)")
 	}
 
-	return nil
-}
+	// 读取超时参数
+	connectTimeout, _ := cmd.Flags().GetInt("connect-timeout")
+	networkTimeout, _ := cmd.Flags().GetInt("network-timeout")
 
-// Get returns the configuration instance
-func Get() *Config {
-	return configInstance
+	// 应用默认值和验证
+	if connectTimeout <= 0 || connectTimeout > MaxTimeout {
+		connectTimeout = DefaultConnectTimeout
+	}
+	if networkTimeout <= 0 || networkTimeout > MaxTimeout {
+		networkTimeout = DefaultNetworkTimeout
+	}
+
+	return &Config{
+		TrackerServer:  trackerAddr,
+		ConnectTimeout: connectTimeout,
+		NetworkTimeout: networkTimeout,
+	}, nil
 }

@@ -5,56 +5,61 @@ import (
 	"encoding/binary"
 	"errors"
 	"fdfscli/config"
+	"fdfscli/log"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/schollz/progressbar/v3"
 )
 
-// Protocol constants
+// 协议常量
 const (
-	PROTO_CMD_UPLOAD_FILE        = 11
-	PROTO_CMD_DOWNLOAD_FILE      = 14
-	PROTO_CMD_SERVER_RESP        = 100
+	protoCmdUploadFile   = 11
+	protoCmdDownloadFile = 14
+	protoCmdServerResp   = 100
 
-	PROTO_PKG_LEN_SIZE           = 8
-	PROTO_HEADER_SIZE            = 10
-	STORAGE_IP_ADDR_SIZE         = 16
-	STORAGE_PORT_SIZE            = 2
+	protoPkgLenSize   = 8
+	protoHeaderSize   = 10
+	storageIPAddrSize = 16
+	storagePortSize   = 2
 
-	FDFS_GROUP_NAME_MAX_LEN      = 16
-	FDFS_FILE_EXT_NAME_MAX_LEN   = 64
+	maxGroupNameLen = 16
+	maxFileExtLen   = 64
 )
 
-// Client represents a FastDFS client
+// Client FastDFS客户端
 type Client struct {
-	config     *config.Config
+	config      *config.Config
 	trackerConn net.Conn
 }
 
-// NewClient creates a new FastDFS client
+// NewClient 创建客户端
 func NewClient(cfg *config.Config) (*Client, error) {
-	// Connect to tracker server
+	log.Infof("Connecting to tracker: %s (timeout: %ds)", cfg.TrackerServer, cfg.ConnectTimeout)
+
 	conn, err := net.DialTimeout("tcp", cfg.TrackerServer, time.Duration(cfg.ConnectTimeout)*time.Second)
 	if err != nil {
-		return nil, fmt.Errorf("failed to connect to tracker server: %w", err)
+		log.Errorf("Tracker connection failed: %v", err)
+		return nil, fmt.Errorf("failed to connect to tracker: %w", err)
 	}
 
-	// Set network timeout
+	// 设置初始超时
 	if err := conn.SetDeadline(time.Now().Add(time.Duration(cfg.NetworkTimeout) * time.Second)); err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("failed to set network timeout: %w", err)
+		return nil, fmt.Errorf("failed to set deadline: %w", err)
 	}
 
 	return &Client{
-		config:     cfg,
+		config:      cfg,
 		trackerConn: conn,
 	}, nil
 }
 
-// Close closes the client connection
+// Close 关闭连接
 func (c *Client) Close() error {
 	if c.trackerConn != nil {
 		return c.trackerConn.Close()
@@ -62,51 +67,42 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// sendPacket sends a packet to the server
+// 发送数据包
 func (c *Client) sendPacket(cmd byte, data []byte) error {
-	pkgLen := uint64(PROTO_HEADER_SIZE + len(data))
+	pkgLen := uint64(protoHeaderSize + len(data))
 	header := []byte{
 		byte(pkgLen >> 56), byte(pkgLen >> 48), byte(pkgLen >> 40), byte(pkgLen >> 32),
 		byte(pkgLen >> 24), byte(pkgLen >> 16), byte(pkgLen >> 8), byte(pkgLen),
-		cmd,
-		0, // status, 0 for client requests
+		cmd, 0,
 	}
 
-	// Send header
 	if _, err := c.trackerConn.Write(header); err != nil {
-		return fmt.Errorf("failed to send header: %w", err)
+		return fmt.Errorf("failed to write header: %w", err)
 	}
-
-	// Send data if any
 	if len(data) > 0 {
 		if _, err := c.trackerConn.Write(data); err != nil {
-			return fmt.Errorf("failed to send data: %w", err)
+			return fmt.Errorf("failed to write data: %w", err)
 		}
 	}
-
 	return nil
 }
 
-// recvPacket receives a packet from the server
+// 接收数据包
 func (c *Client) recvPacket() (byte, []byte, error) {
-	// Read header
-	header := make([]byte, PROTO_HEADER_SIZE)
+	header := make([]byte, protoHeaderSize)
 	if _, err := io.ReadFull(c.trackerConn, header); err != nil {
 		return 0, nil, fmt.Errorf("failed to read header: %w", err)
 	}
 
-	// Parse packet length
 	pkgLen := binary.BigEndian.Uint64(header[:8])
 	cmd := header[8]
 	status := header[9]
 
-	// Check status
 	if status != 0 {
 		return cmd, nil, fmt.Errorf("server returned error status: %d", status)
 	}
 
-	// Read data if any
-	dataLen := pkgLen - PROTO_HEADER_SIZE
+	dataLen := pkgLen - protoHeaderSize
 	if dataLen > 0 {
 		data := make([]byte, dataLen)
 		if _, err := io.ReadFull(c.trackerConn, data); err != nil {
@@ -114,20 +110,17 @@ func (c *Client) recvPacket() (byte, []byte, error) {
 		}
 		return cmd, data, nil
 	}
-
 	return cmd, nil, nil
 }
 
-// UploadFile uploads a local file to FastDFS
-func (c *Client) UploadFile(localPath string) (string, error) {
-	// Open local file
+// UploadFile 上传文件（带进度条）
+func (c *Client) UploadFile(localPath string, bar *progressbar.ProgressBar) (string, error) {
 	file, err := os.Open(localPath)
 	if err != nil {
 		return "", fmt.Errorf("failed to open file: %w", err)
 	}
 	defer file.Close()
 
-	// Get file info
 	fileInfo, err := file.Stat()
 	if err != nil {
 		return "", fmt.Errorf("failed to get file info: %w", err)
@@ -137,230 +130,222 @@ func (c *Client) UploadFile(localPath string) (string, error) {
 		return "", errors.New("file size cannot be zero")
 	}
 
-	// Get file extension
+	// 获取文件扩展名
 	extName := filepath.Ext(localPath)
 	if len(extName) > 0 {
-		extName = extName[1:] // Remove the dot
+		extName = extName[1:]
 	}
-	if len(extName) > FDFS_FILE_EXT_NAME_MAX_LEN {
-		extName = extName[:FDFS_FILE_EXT_NAME_MAX_LEN]
-	}
-
-	// Build upload request data
-	buf := new(bytes.Buffer)
-	
-	// 1 byte for storage path index (0 for auto-selection)
-	buf.WriteByte(0)
-	
-	// Write file extension
-	extBytes := []byte(extName)
-	buf.Write(extBytes)
-	// Pad to maximum extension length
-	if len(extBytes) < FDFS_FILE_EXT_NAME_MAX_LEN {
-		buf.Write(make([]byte, FDFS_FILE_EXT_NAME_MAX_LEN-len(extBytes)))
+	if len(extName) > maxFileExtLen {
+		extName = extName[:maxFileExtLen]
 	}
 
-	// Send upload request to tracker
-	if err := c.sendPacket(PROTO_CMD_UPLOAD_FILE, buf.Bytes()); err != nil {
+	// 构建上传请求
+	buf := bytes.NewBuffer([]byte{0}) // 存储路径索引（0为自动选择）
+	buf.WriteString(extName)
+	if len(extName) < maxFileExtLen {
+		buf.Write(make([]byte, maxFileExtLen-len(extName)))
+	}
+
+	// 发送上传请求到Tracker
+	if err := c.sendPacket(protoCmdUploadFile, buf.Bytes()); err != nil {
 		return "", err
 	}
 
-	// Receive response from tracker
+	// 接收Tracker响应
 	cmd, data, err := c.recvPacket()
 	if err != nil {
 		return "", err
 	}
-
-	if cmd != PROTO_CMD_SERVER_RESP {
-		return "", fmt.Errorf("received unknown response command: %d", cmd)
+	if cmd != protoCmdServerResp {
+		return "", fmt.Errorf("unexpected response cmd: %d", cmd)
 	}
 
-	if len(data) < FDFS_GROUP_NAME_MAX_LEN+STORAGE_IP_ADDR_SIZE+STORAGE_PORT_SIZE {
-		return "", errors.New("invalid response data format")
-	}
-
-	// Parse response data
-	groupName := string(bytes.Trim(data[:FDFS_GROUP_NAME_MAX_LEN], "\x00"))
-	storageIP := net.IP(data[FDFS_GROUP_NAME_MAX_LEN : FDFS_GROUP_NAME_MAX_LEN+STORAGE_IP_ADDR_SIZE]).String()
-	storagePort := binary.BigEndian.Uint16(data[FDFS_GROUP_NAME_MAX_LEN+STORAGE_IP_ADDR_SIZE : FDFS_GROUP_NAME_MAX_LEN+STORAGE_IP_ADDR_SIZE+STORAGE_PORT_SIZE])
-	fileId := string(data[FDFS_GROUP_NAME_MAX_LEN+STORAGE_IP_ADDR_SIZE+STORAGE_PORT_SIZE:])
-
-	// Connect to storage server
+	// 解析Storage信息
+	groupName := string(bytes.Trim(data[:maxGroupNameLen], "\x00"))
+	storageIP := net.IP(data[maxGroupNameLen : maxGroupNameLen+storageIPAddrSize]).String()
+	storagePort := binary.BigEndian.Uint16(data[maxGroupNameLen+storageIPAddrSize : maxGroupNameLen+storageIPAddrSize+storagePortSize])
 	storageAddr := fmt.Sprintf("%s:%d", storageIP, storagePort)
+
+	// 连接Storage
 	storageConn, err := net.DialTimeout("tcp", storageAddr, time.Duration(c.config.ConnectTimeout)*time.Second)
 	if err != nil {
-		return "", fmt.Errorf("failed to connect to storage server: %w", err)
+		return "", fmt.Errorf("failed to connect to storage: %w", err)
 	}
 	defer storageConn.Close()
+	storageConn.SetDeadline(time.Now().Add(time.Duration(c.config.NetworkTimeout) * time.Second))
 
-	// Set storage timeout
-	if err := storageConn.SetDeadline(time.Now().Add(time.Duration(c.config.NetworkTimeout) * time.Second)); err != nil {
-		return "", fmt.Errorf("failed to set storage timeout: %w", err)
+	// 带进度条的文件读取
+	reader := io.TeeReader(file, bar)
+	fileData, err := io.ReadAll(reader)
+	if err != nil {
+		return "", fmt.Errorf("failed to read file data: %w", err)
 	}
 
-	// Read file content
-	fileData := make([]byte, fileSize)
-	if _, err := io.ReadFull(file, fileData); err != nil {
-		return "", fmt.Errorf("failed to read file content: %w", err)
-	}
-
-	// Send file data to storage
-	if err := sendStoragePacket(storageConn, PROTO_CMD_UPLOAD_FILE, fileData); err != nil {
+	// 发送文件数据到Storage
+	if err := sendStoragePacket(storageConn, protoCmdUploadFile, fileData); err != nil {
 		return "", err
 	}
 
-	// Receive response from storage
+	// 接收Storage响应
 	respCmd, respData, err := recvStoragePacket(storageConn)
 	if err != nil {
 		return "", err
 	}
-
-	if respCmd != PROTO_CMD_SERVER_RESP {
-		return "", fmt.Errorf("received unknown storage response command: %d", respCmd)
+	if respCmd != protoCmdServerResp {
+		return "", fmt.Errorf("unexpected storage response cmd: %d", respCmd)
 	}
 
-	// Full file ID is groupName + "/" + fileId
-	fullFileId := fmt.Sprintf("%s/%s", groupName, string(respData))
-	return fullFileId, nil
+	return fmt.Sprintf("%s/%s", groupName, string(respData)), nil
 }
 
-// DownloadFile downloads a file from FastDFS
-func (c *Client) DownloadFile(fileID, localPath string) error {
-	// Parse group and file path
+// DownloadFile 下载文件（带进度条）
+func (c *Client) DownloadFile(fileID, localPath string, bar *progressbar.ProgressBar) error {
+	// 解析文件ID
 	groupName, remoteFile, err := parseFileID(fileID)
 	if err != nil {
 		return err
 	}
 
-	// Build download request data
-	buf := new(bytes.Buffer)
-	
-	// Write group name
+	// 构建下载请求
+	buf := bytes.NewBuffer(nil)
 	groupBytes := []byte(groupName)
 	buf.Write(groupBytes)
-	if len(groupBytes) < FDFS_GROUP_NAME_MAX_LEN {
-		buf.Write(make([]byte, FDFS_GROUP_NAME_MAX_LEN-len(groupBytes)))
+	if len(groupBytes) < maxGroupNameLen {
+		buf.Write(make([]byte, maxGroupNameLen-len(groupBytes)))
 	}
-	
-	// Write remote file path
 	buf.WriteString(remoteFile)
 
-	// Send download request to tracker
-	if err := c.sendPacket(PROTO_CMD_DOWNLOAD_FILE, buf.Bytes()); err != nil {
+	// 发送请求到Tracker
+	if err := c.sendPacket(protoCmdDownloadFile, buf.Bytes()); err != nil {
 		return err
 	}
 
-	// Receive response from tracker
+	// 接收Tracker响应
 	cmd, data, err := c.recvPacket()
 	if err != nil {
 		return err
 	}
-
-	if cmd != PROTO_CMD_SERVER_RESP {
-		return fmt.Errorf("received unknown response command: %d", cmd)
+	if cmd != protoCmdServerResp {
+		return fmt.Errorf("unexpected response cmd: %d", cmd)
 	}
 
-	if len(data) < STORAGE_IP_ADDR_SIZE+STORAGE_PORT_SIZE {
-		return errors.New("invalid response data format")
-	}
-
-	// Parse storage address
-	storageIP := net.IP(data[:STORAGE_IP_ADDR_SIZE]).String()
-	storagePort := binary.BigEndian.Uint16(data[STORAGE_IP_ADDR_SIZE : STORAGE_IP_ADDR_SIZE+STORAGE_PORT_SIZE])
-
-	// Connect to storage server
+	// 解析Storage信息
+	storageIP := net.IP(data[maxGroupNameLen : maxGroupNameLen+storageIPAddrSize]).String()
+	storagePort := binary.BigEndian.Uint16(data[maxGroupNameLen+storageIPAddrSize : maxGroupNameLen+storageIPAddrSize+storagePortSize])
 	storageAddr := fmt.Sprintf("%s:%d", storageIP, storagePort)
+
+	// 连接Storage
 	storageConn, err := net.DialTimeout("tcp", storageAddr, time.Duration(c.config.ConnectTimeout)*time.Second)
 	if err != nil {
-		return fmt.Errorf("failed to connect to storage server: %w", err)
+		return fmt.Errorf("failed to connect to storage: %w", err)
 	}
 	defer storageConn.Close()
+	storageConn.SetDeadline(time.Now().Add(time.Duration(c.config.NetworkTimeout) * time.Second))
 
-	// Set storage timeout
-	if err := storageConn.SetDeadline(time.Now().Add(time.Duration(c.config.NetworkTimeout) * time.Second)); err != nil {
-		return fmt.Errorf("failed to set storage timeout: %w", err)
-	}
+	// 构建Storage下载请求
+	reqBuf := bytes.NewBuffer(nil)
+	binary.Write(reqBuf, binary.BigEndian, uint64(0)) // offset
+	binary.Write(reqBuf, binary.BigEndian, uint64(0)) // size (0=full)
+	reqBuf.WriteString(remoteFile)
 
-	// Send download request to storage
-	downloadOffset := uint64(0)
-	downloadSize := uint64(0) // 0 means download entire file
-	
-	downloadBuf := new(bytes.Buffer)
-	binary.Write(downloadBuf, binary.BigEndian, downloadOffset)
-	binary.Write(downloadBuf, binary.BigEndian, downloadSize)
-	downloadBuf.WriteString(remoteFile)
-	
-	if err := sendStoragePacket(storageConn, PROTO_CMD_DOWNLOAD_FILE, downloadBuf.Bytes()); err != nil {
+	if err := sendStoragePacket(storageConn, protoCmdDownloadFile, reqBuf.Bytes()); err != nil {
 		return err
 	}
 
-	// Receive file data
-	respCmd, fileData, err := recvStoragePacket(storageConn)
+	// 接收文件头部（含大小）
+	respCmd, respData, err := recvStoragePacket(storageConn)
 	if err != nil {
 		return err
 	}
-
-	if respCmd != PROTO_CMD_SERVER_RESP {
-		return fmt.Errorf("received unknown storage response command: %d", respCmd)
+	if respCmd != protoCmdServerResp {
+		return fmt.Errorf("unexpected storage response cmd: %d", respCmd)
 	}
-
-	// Create local directories if needed
-	if err := os.MkdirAll(filepath.Dir(localPath), 0755); err != nil {
-		return fmt.Errorf("failed to create directories: %w", err)
+	if len(respData) < 8 {
+		return errors.New("invalid file header")
 	}
+	fileSize := binary.BigEndian.Uint64(respData[:8])
+	bar.ChangeMax64(int64(fileSize)) // 更新进度条总大小
 
-	// Create output file
-	outFile, err := os.Create(localPath)
+	// 准备输出文件
+	output := localPath
+	if output == "" {
+		output = filepath.Base(remoteFile)
+	}
+	outFile, err := os.Create(output)
 	if err != nil {
 		return fmt.Errorf("failed to create output file: %w", err)
 	}
 	defer outFile.Close()
 
-	// Write file content
-	if _, err := outFile.Write(fileData); err != nil {
-		return fmt.Errorf("failed to write file content: %w", err)
+	// 带进度条的写入
+	writer := io.MultiWriter(outFile, bar)
+	bufSize := 1024 * 1024
+	readBuf := make([]byte, bufSize)
+	var totalRead uint64 = 0
+
+	for totalRead < fileSize {
+		// 动态更新超时
+		if err := storageConn.SetDeadline(time.Now().Add(time.Duration(c.config.NetworkTimeout) * time.Second)); err != nil {
+			return fmt.Errorf("failed to update deadline: %w", err)
+		}
+
+		// 读取数据
+		n, err := storageConn.Read(readBuf)
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return fmt.Errorf("failed to read data: %w", err)
+		}
+
+		// 写入数据
+		if _, err := writer.Write(readBuf[:n]); err != nil {
+			return fmt.Errorf("failed to write data: %w", err)
+		}
+
+		totalRead += uint64(n)
 	}
 
+	if totalRead != fileSize {
+		return fmt.Errorf("incomplete download: %d/%d bytes", totalRead, fileSize)
+	}
 	return nil
 }
 
-// parseFileID splits file ID into group name and remote file path
+// 辅助函数：解析文件ID
 func parseFileID(fileID string) (groupName, remoteFile string, err error) {
 	parts := bytes.SplitN([]byte(fileID), []byte("/"), 2)
 	if len(parts) != 2 {
-		return "", "", errors.New("invalid file ID format, should be group/filename")
+		return "", "", errors.New("invalid file ID format (expected group/filename)")
 	}
 	return string(parts[0]), string(parts[1]), nil
 }
 
-// sendStoragePacket sends a packet to storage server
+// 向Storage发送数据包
 func sendStoragePacket(conn net.Conn, cmd byte, data []byte) error {
-	pkgLen := uint64(PROTO_HEADER_SIZE + len(data))
+	pkgLen := uint64(protoHeaderSize + len(data))
 	header := []byte{
 		byte(pkgLen >> 56), byte(pkgLen >> 48), byte(pkgLen >> 40), byte(pkgLen >> 32),
 		byte(pkgLen >> 24), byte(pkgLen >> 16), byte(pkgLen >> 8), byte(pkgLen),
-		cmd,
-		0, // status
+		cmd, 0,
 	}
 
 	if _, err := conn.Write(header); err != nil {
-		return fmt.Errorf("failed to send storage header: %w", err)
+		return fmt.Errorf("storage write header failed: %w", err)
 	}
-
 	if len(data) > 0 {
 		if _, err := conn.Write(data); err != nil {
-			return fmt.Errorf("failed to send storage data: %w", err)
+			return fmt.Errorf("storage write data failed: %w", err)
 		}
 	}
-
 	return nil
 }
 
-// recvStoragePacket receives a packet from storage server
+// 从Storage接收数据包
 func recvStoragePacket(conn net.Conn) (byte, []byte, error) {
-	header := make([]byte, PROTO_HEADER_SIZE)
+	header := make([]byte, protoHeaderSize)
 	if _, err := io.ReadFull(conn, header); err != nil {
-		return 0, nil, fmt.Errorf("failed to read storage header: %w", err)
+		return 0, nil, fmt.Errorf("storage read header failed: %w", err)
 	}
 
 	pkgLen := binary.BigEndian.Uint64(header[:8])
@@ -371,14 +356,13 @@ func recvStoragePacket(conn net.Conn) (byte, []byte, error) {
 		return cmd, nil, fmt.Errorf("storage returned error status: %d", status)
 	}
 
-	dataLen := pkgLen - PROTO_HEADER_SIZE
+	dataLen := pkgLen - protoHeaderSize
 	if dataLen > 0 {
 		data := make([]byte, dataLen)
 		if _, err := io.ReadFull(conn, data); err != nil {
-			return cmd, nil, fmt.Errorf("failed to read storage data: %w", err)
+			return cmd, nil, fmt.Errorf("storage read data failed: %w", err)
 		}
 		return cmd, data, nil
 	}
-
 	return cmd, nil, nil
 }
