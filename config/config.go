@@ -2,7 +2,6 @@ package config
 
 import (
 	"errors"
-	"time"
 
 	"github.com/spf13/viper"
 )
@@ -23,7 +22,7 @@ func Load() error {
 		ConnectTimeout: viper.GetInt("connect_timeout"),
 		NetworkTimeout: viper.GetInt("network_timeout"),
 	}
-	
+
 	// Set default values
 	if configInstance.ConnectTimeout <= 0 {
 		configInstance.ConnectTimeout = 30 // 30 seconds
@@ -31,12 +30,12 @@ func Load() error {
 	if configInstance.NetworkTimeout <= 0 {
 		configInstance.NetworkTimeout = 60 // 60 seconds
 	}
-	
+
 	// Validate required fields
 	if configInstance.TrackerServer == "" {
 		return errors.New("tracker server address is required (use -t or config file)")
 	}
-	
+
 	return nil
 }
 

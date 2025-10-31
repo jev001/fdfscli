@@ -3,7 +3,6 @@ package cmd
 import (
 	"fdfscli/config"
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -12,7 +11,7 @@ import (
 var (
 	cfgFile     string
 	trackerAddr string
-	rootCmd     = &cobra.Command{
+	RootCmd     = &cobra.Command{
 		Use:   "fdfscli",
 		Short: "A FastDFS command line client written in Go",
 		Long: `fdfscli is a command line client for FastDFS, 
@@ -27,16 +26,16 @@ Supports file upload and download operations.`,
 
 // Execute executes the root command
 func Execute() error {
-	return rootCmd.Execute()
+	return RootCmd.Execute()
 }
 
 func init() {
 	// Global flags
-	rootCmd.PersistentFlags().StringVarP(&cfgFile, "config", "c", "", "config file path (default: ./fdfscli.conf)")
-	rootCmd.PersistentFlags().StringVarP(&trackerAddr, "tracker", "t", "", "tracker server address (format: ip:port)")
-	
+	RootCmd.PersistentFlags().StringVarP(&cfgFile, "config", "c", "", "config file path (default: ./fdfscli.conf)")
+	RootCmd.PersistentFlags().StringVarP(&trackerAddr, "tracker", "t", "", "tracker server address (format: ip:port)")
+
 	// Bind flags to viper
-	viper.BindPFlag("tracker_server", rootCmd.PersistentFlags().Lookup("tracker"))
+	viper.BindPFlag("tracker_server", RootCmd.PersistentFlags().Lookup("tracker"))
 }
 
 // initConfig reads in config file and ENV variables if set

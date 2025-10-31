@@ -46,6 +46,6 @@ var downloadCmd = &cobra.Command{
 }
 
 func init() {
-	rootCmd.AddCommand(downloadCmd)
+	RootCmd.AddCommand(downloadCmd)
 	downloadCmd.Flags().StringVarP(&outputPath, "output", "o", "", "output file path")
 }
