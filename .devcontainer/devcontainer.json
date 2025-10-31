@@ -1,0 +1,38 @@
+{
+    "name": "fdfscli Development Environment",
+    "build": {
+        "dockerfile": "Dockerfile"
+    },
+    "context": "..",
+    
+    // 容器启动后执行的命令
+    "postCreateCommand": "go mod tidy && make",
+    
+    // 挂载项目目录到容器内的/workspace
+    "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+    "workspaceFolder": "/workspace",
+    
+    // 配置终端默认路径
+    "terminal.integrated.cwd": "/workspace",
+    
+    // 推荐安装的VS Code扩展
+    "extensions": [
+        "golang.go",
+        "editorconfig.editorconfig",
+        "ms-vscode.makefile-tools"
+    ],
+    
+    // 容器运行时设置
+    "runArgs": [
+        "--name", "fdfscli-dev",
+        "--network-alias", "fdfscli"
+    ],
+    
+    // 环境变量配置
+    "containerEnv": {
+        "GOPATH": "/go",
+        "GOBIN": "/go/bin",
+        "PATH": "/go/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    }
+}
+    

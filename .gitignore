@@ -1,0 +1,38 @@
+# Build artifacts
+fdfscli
+fdfscli.exe
+dist/
+
+# Go build cache and modules
+**/go-build*
+go.work
+go.work.sum
+vendor/
+
+# Testing related files
+coverage.out
+*.test
+
+# Editor/IDE configurations
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Local configuration files (may contain sensitive information)
+fdfscli.conf
+!example.conf  # Keep the example configuration
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# Dev container temporary files
+.devcontainer/*.log
+.devcontainer/.env
+
+# CI/CD temporary files
+.github/workflows/*.log
